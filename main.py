@@ -48,14 +48,51 @@ if GEMINI_API_KEY:
     except Exception as e:
         print(f"Failed to initialize Gemini client: {e}")
 
-def get_working_flash_model(client: genai.Client) -> str:
-    excluded_keywords = {'omni', 'tts', 'live', 'audio', 'embedding', 'preview', 'robotics'}
+def get_working_flash_model(client: genai.Client | None) -> str:
+    env_model = os.getenv('GEMINI_MODEL')
+    if env_model:
+        env_model = env_model.strip()
+
+    excluded_keywords = {'omni', 'tts', 'live', 'audio', 'embedding', 'robotics', 'imagen', 'computer-use'}
 
     fallback_candidates = [
-        'gemini-2.5-flash-lite',
+        'gemini-3.8-flash',
+        'gemini-3.5-flash',
         'gemini-2.5-flash',
-        'gemini-1.5-flash'
+        'gemini-2.0-flash',
+        'gemini-3.5-flash-lite',
+        'gemini-2.5-flash-lite',
+        'gemini-1.5-flash',
     ]
+
+    if not client:
+        return env_model or fallback_candidates[0]
+
+    def model_sort_key(name: str):
+        name_lower = name.lower()
+        version_match = re.search(r'gemini-(\d+)(?:\.(\d+))?', name_lower)
+        if version_match:
+            major = int(version_match.group(1))
+            minor = int(version_match.group(2) or 0)
+            ver = (major, minor)
+        elif 'latest' in name_lower:
+            ver = (99, 0)
+        else:
+            ver = (0, 0)
+
+        # Prefer standard Flash over lite / 8b / nano
+        is_lite = any(term in name_lower for term in ['lite', '8b', 'nano'])
+        tier = 0 if is_lite else 1
+
+        # Prefer stable release over preview / exp of same version
+        is_preview = any(term in name_lower for term in ['preview', 'exp'])
+        stability = 0 if is_preview else 1
+
+        # Prefer clean canonical names over timestamped / numbered snapshots
+        is_snapshot = bool(re.search(r'-\d{3,8}$', name_lower))
+        clean = 0 if is_snapshot else 1
+
+        return (ver, tier, stability, clean, name)
 
     candidates = []
     try:
@@ -66,9 +103,20 @@ def get_working_flash_model(client: genai.Client) -> str:
             if 'flash' in name_lower and not any(k in name_lower for k in excluded_keywords):
                 candidates.append(name)
 
-        candidates.sort(reverse=True)
+        candidates.sort(key=model_sort_key, reverse=True)
     except Exception as e:
         print(f"⚠️ Could not list models: {e}")
+
+    # Ensure fallback candidates are present
+    for fb in fallback_candidates:
+        if fb not in candidates:
+            candidates.append(fb)
+
+    # Prioritize user-specified model from environment variable if provided
+    if env_model:
+        if env_model in candidates:
+            candidates.remove(env_model)
+        candidates.insert(0, env_model)
 
     if not candidates:
         candidates = fallback_candidates
@@ -95,7 +143,7 @@ def get_working_flash_model(client: genai.Client) -> str:
         except Exception:
             continue
 
-    return 'gemini-2.5-flash'
+    return env_model or fallback_candidates[0]
 
 selected_model_name = get_working_flash_model(client)
 
